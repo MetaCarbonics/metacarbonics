@@ -8,7 +8,7 @@
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="supabase-client.js"></script>
-<script src="auth.js"></script>
+<script src="auth.js?v=20261225"></script>
 
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
 
@@ -59,7 +59,7 @@ body {
                 required>
         </div>
 
-        <p id="errorMsg" class="text-red-500 text-sm hidden"></p>
+        <p id="errorMsg" role="alert" aria-live="polite" class="text-red-500 text-sm hidden"></p>
 
         <button type="submit" id="authBtn"
             class="w-full bg-primary-dark text-white py-2 rounded-lg hover:bg-primary-mid transition">
@@ -81,13 +81,12 @@ body {
 const form = document.getElementById("authForm");
 const errorMsg = document.getElementById("errorMsg");
 const forgotPasswordBtn = document.getElementById("forgotPassword");
-
-function safeNextPage(next) {
-    if (!next) return "index.html";
-    if (/^[a-zA-Z0-9._-]+\.html$/.test(next)) return next;
-    if (/^\/[a-zA-Z0-9._/-]+(?:\?[a-zA-Z0-9._%=&-]+)?$/.test(next) && !next.startsWith("//")) return next;
-    return "index.html";
+const authBtn = document.getElementById("authBtn");
+function showAuthError(error) {
+    errorMsg.textContent = window.metaAuth?.getAuthErrorMessage(error) || "The sign-in service did not load. Check your connection and reload this page.";
+    errorMsg.classList.remove("hidden");
 }
+
 
 forgotPasswordBtn.addEventListener("click", async () => {
     const email = document.getElementById("email").value.trim();
@@ -101,8 +100,7 @@ forgotPasswordBtn.addEventListener("click", async () => {
         await window.metaAuth.sendReset(email);
         errorMsg.classList.add("hidden");
     } catch (error) {
-        errorMsg.textContent = error.message;
-        errorMsg.classList.remove("hidden");
+        showAuthError(error);
     }
 });
 
@@ -113,35 +111,42 @@ form.addEventListener("submit", async (e) => {
     e.preventDefault();
 
     const email = document.getElementById("email").value.trim();
-    const password = document.getElementById("password").value.trim();
+    const password = document.getElementById("password").value;
 
     errorMsg.classList.add("hidden");
     const params = new URLSearchParams(window.location.search);
     const next = params.get("next");
-    const nextPage = safeNextPage(next);
+    const nextPage = next;
 
+    authBtn.disabled = true;
+    authBtn.textContent = "Signing in…";
     try {
+        if (!window.metaAuth) throw new Error("Identity service unavailable.");
         await window.metaAuth.login(email, password, nextPage);
     } catch (error) {
-        errorMsg.textContent = error.message;
-        errorMsg.classList.remove("hidden");
+        showAuthError(error);
+    } finally {
+        authBtn.disabled = false;
+        authBtn.textContent = "Login";
     }
 });
 
-// =====================
-// ✅ AUTO REDIRECT IF ALREADY LOGGED IN
-// =====================
+// Resume only a server-verified account. Explicit recovery stays on the form.
 (async () => {
-    const { data } = await window._supabase.auth.getSession();
-    if (data.session) {
-        const params = new URLSearchParams(window.location.search);
-        const next = params.get("next");
-        const nextPage = safeNextPage(next);
-        window.location.href = nextPage;
+    if (!window._supabase || !window.metaAuth) {
+        showAuthError(new Error("Identity service unavailable."));
+        return;
     }
-})();
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reauth") === "1" || params.has("reason")) return;
+    const { data, error } = await window._supabase.auth.getSession();
+    if (error) throw error;
+    if (!data.session) return;
+    const profile = await window.metaAuth.ensureProfileForCurrentUser();
+    window.location.replace(window.metaAuth.getLoginDestination(params.get("next"), profile.role));
+})().catch(showAuthError);
 </script>
 
-<script src="global-auth-ui.js"></script>
+<script src="global-auth-ui.js?v=20261225"></script>
 </body>
 </html>

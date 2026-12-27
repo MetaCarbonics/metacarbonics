@@ -31,14 +31,14 @@
 
     if (!session) {
       const next = encodeURIComponent("climavector.html");
-      window.location.href = `login.html?next=${next}`;
+      window.location.replace(`/login.html?reauth=1&next=${next}`);
       return;
     }
 
     logoutBtn.addEventListener("click", async (event) => {
       event.preventDefault();
       await window._supabase.auth.signOut({ scope: "local" });
-      window.location.href = "login.html";
+      window.location.replace("/login.html?reauth=1");
     });
 
     try {
@@ -50,6 +50,6 @@
 
   init();
 </script>
-<script src="global-auth-ui.js"></script>
+
 </body>
 </html>

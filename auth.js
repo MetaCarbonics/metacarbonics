@@ -4,7 +4,6 @@ if (!window._supabase) {
 const _supabase = window._supabase;
 const INACTIVITY_LIMIT_MS = 10 * 60 * 1000;
 const ACTIVITY_KEY = "mc:last-activity-ts";
-const ACTIVE_TAB_KEY = "mc:active-tab-id";
 const FORCE_LOGOUT_KEY = "mc:force-logout";
 const TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -19,17 +18,37 @@ async function ensureProfileForCurrentUser() {
         error: userError
     } = await _supabase.auth.getUser();
 
-    if (userError || !user) return;
-    const metadataName = user.user_metadata?.full_name || user.user_metadata?.name || null;
+    if (userError || !user) throw new Error("Your session could not be verified. Please sign in again.");
+    // Profiles and access roles are provisioned by administrators, never by login.
+    const { data: profile, error } = await _supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
+    if (error) throw new Error("Your account profile could not be loaded. Please retry.");
+    if (!profile || !profile.role) throw new Error("Your account has no assigned profile or role. Contact the MetaCarbonics BD administrator.");
+    if (profile.status && profile.status !== "active") throw new Error("Your account is not active. Contact the MetaCarbonics BD administrator.");
+    return profile;
+}
 
-    const { data: existing } = await _supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
-    const { error: profileError } = await _supabase.from("profiles").upsert(
-        { id: user.id, email: user.email, full_name: metadataName || existing?.full_name || "", role: existing?.role || user.app_metadata?.role || "user", organisation: existing?.organisation || user.user_metadata?.organisation || "" },
-        { onConflict: "id" }
-    );
+// Keep connection failures distinct from credential and account errors.
+function getAuthErrorMessage(error) {
+    const message = String(error?.message || "");
+    if (error?.name === "AuthRetryableFetchError" || /failed to fetch|fetch failed|networkerror|network request failed|load failed/i.test(message)) {
+        return "Cannot connect to the sign-in service. Check your connection; if this continues, the MetaCarbonics administrator must check the Supabase project and configured Project URL. Your email and password have not been verified.";
+    }
+    return message || "Sign-in could not be completed. Please try again.";
+}
 
-    if (profileError) {
-        console.warn("Profile upsert skipped:", profileError.message);
+function getLoginDestination(next, role) {
+    const roleHome = ["buyer", "investor", "bd", "projectlead", "finance", "ceo", "admin"].includes(role)
+        ? "/metacarbonics-arr/climalink.html"
+        : "/metacarbonics-arr/index.html#projects";
+    if (!next || next === "index.html" || next === "/index.html") return roleHome;
+    try {
+        const url = new URL(next, window.location.origin + "/");
+        // Only same-origin content pages; never loop through authentication pages.
+        if (url.origin !== window.location.origin || /\/(login|signup|reset-password)\.html$/i.test(url.pathname)) return roleHome;
+        if (!url.pathname.endsWith(".html") && !url.pathname.endsWith("/")) return roleHome;
+        return url.pathname + url.search + url.hash;
+    } catch (_) {
+        return roleHome;
     }
 }
 
@@ -43,10 +62,7 @@ async function login(email, password, redirectTo) {
     startSessionGuards();
     const current = await getCurrentUserWithProfile();
     const role = current?.profile?.role || "user";
-    const roleHome = ["buyer","investor","bd","projectlead","finance","ceo","admin"].includes(role)
-        ? "/metacarbonics-arr/climalink.html"
-        : "/metacarbonics-arr/index.html#projects";
-    window.location.href = redirectTo && redirectTo !== "index.html" ? redirectTo : roleHome;
+    window.location.replace(getLoginDestination(redirectTo, role));
 }
 
 // SIGNUP + Welcome Email
@@ -105,12 +121,14 @@ async function getCurrentUserWithProfile() {
 
     if (userError || !user) return null;
 
-    const { data: profile } = await _supabase
+    const { data: profile, error: profileError } = await _supabase
         .from("profiles")
         .select("id, email, full_name, role, avatar_url")
         .eq("id", user.id)
         .maybeSingle();
 
+    if (profileError) throw new Error("Your account profile could not be loaded. Please retry.");
+    if (!profile?.role) throw new Error("Your account has no assigned role. Contact the MetaCarbonics BD administrator.");
     return {
         user,
         profile
@@ -141,10 +159,22 @@ async function requestAccountDeletion(reason) {
     return true;
 }
 
+// Page and navigation checks can finish concurrently.
+let loginPending = false;
+function redirectToLogin() {
+    if (loginPending) return;
+    loginPending = true;
+    const next = window.location.pathname + window.location.search + (window.location.hash || "");
+    window.location.replace(`/login.html?reauth=1&next=${encodeURIComponent(next)}`);
+}
+
 // PROTECT PAGE
 async function protectPage() {
     const { data: { session } } = await _supabase.auth.getSession();
-    if (!session) window.location.href = "index.html";
+    if (!session) {
+        redirectToLogin();
+        return null;
+    }
     await ensureProfileForCurrentUser();
     startSessionGuards();
     return session.user;
@@ -204,14 +234,14 @@ async function logout() {
     const { error } = await _supabase.auth.signOut({ scope: "local" });
     logoutInProgress = false;
     if (error) throw error;
-    window.location.href = "index.html";
+    window.location.href = "/index.html";
 }
 
 function touchActivity() {
     const now = Date.now();
     if (now - lastActivityWrite < 5000) return;
     lastActivityWrite = now;
-    localStorage.setItem(ACTIVITY_KEY, String(now));
+    try { localStorage.setItem(ACTIVITY_KEY, String(now)); } catch (_) { /* Keep the in-memory activity timestamp. */ }
 }
 
 async function forceLogout(reason) {
@@ -223,7 +253,7 @@ async function forceLogout(reason) {
         await _supabase.auth.signOut({ scope: "local" });
     } finally {
         logoutInProgress = false;
-        window.location.href = `login.html?reason=${encodeURIComponent(reason || "session")}`;
+        window.location.href = `/login.html?reason=${encodeURIComponent(reason || "session")}`;
     }
 }
 
@@ -231,8 +261,7 @@ function startSessionGuards() {
     if (sessionGuardStarted) return;
     sessionGuardStarted = true;
 
-    // New tab takes ownership; previous active tab will be logged out.
-    localStorage.setItem(ACTIVE_TAB_KEY, TAB_ID);
+    // Tabs share one Supabase session. Opening a tab must not revoke that session.
     touchActivity();
 
     const activityEvents = ["click", "keydown", "mousemove", "scroll", "touchstart"];
@@ -241,11 +270,6 @@ function startSessionGuards() {
     });
 
     window.addEventListener("storage", (event) => {
-        if (event.key === ACTIVE_TAB_KEY && event.newValue && event.newValue !== TAB_ID) {
-            forceLogout("new_tab_opened");
-            return;
-        }
-
         if (event.key === FORCE_LOGOUT_KEY && event.newValue) {
             try {
                 const payload = JSON.parse(event.newValue);
@@ -259,22 +283,24 @@ function startSessionGuards() {
     });
 
     inactivityInterval = window.setInterval(() => {
-        const last = Number(localStorage.getItem(ACTIVITY_KEY) || "0");
+        let last = lastActivityWrite;
+        try { last = Number(localStorage.getItem(ACTIVITY_KEY) || lastActivityWrite); } catch (_) { /* Use in-memory activity. */ }
         if (!last) {
             touchActivity();
             return;
         }
         if (Date.now() - last >= INACTIVITY_LIMIT_MS) {
-            localStorage.setItem(
-                FORCE_LOGOUT_KEY,
-                JSON.stringify({ sourceTab: TAB_ID, at: Date.now(), reason: "inactivity_10m" })
-            );
+            try {
+                localStorage.setItem(FORCE_LOGOUT_KEY, JSON.stringify({ sourceTab: TAB_ID, at: Date.now(), reason: "inactivity_10m" }));
+            } catch (_) { /* Sign out this session even when storage is unavailable. */ }
             forceLogout("inactivity_10m");
         }
     }, 10000);
 }
 
 window.metaAuth = {
+    getLoginDestination,
+    getAuthErrorMessage,
     login,
     signUp,
     resendVerification,
@@ -284,6 +310,7 @@ window.metaAuth = {
     startSessionGuards,
     sendReset,
     protectPage,
+    redirectToLogin,
     uploadAvatar,
     adminDeleteUser,
     logout

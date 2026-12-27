@@ -33,14 +33,14 @@
 
     if (!session) {
       const next = encodeURIComponent("nbshub.html");
-      window.location.href = `login.html?next=${next}`;
+      window.location.replace(`/login.html?reauth=1&next=${next}`);
       return;
     }
 
     logoutBtn.addEventListener("click", async (event) => {
       event.preventDefault();
       await window._supabase.auth.signOut({ scope: "local" });
-      window.location.href = "login.html";
+      window.location.replace("/login.html?reauth=1");
     });
 
     try {

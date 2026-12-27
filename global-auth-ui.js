@@ -1,6 +1,5 @@
 (function () {
     const PUBLIC_PAGES = new Set(["", "index.html", "about.html", "login.html", "signup.html", "reset-password.html"]);
-    const LOGIN_PAGE = "login.html";
     const WRAPPER_ID = "globalAuthBar";
 
     function currentFileName() {
@@ -38,6 +37,10 @@
         });
     }
 
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
     function renderFallbackBar(session, name) {
         let wrap = document.getElementById(WRAPPER_ID);
         if (!wrap) {
@@ -57,7 +60,7 @@
         if (session) {
             wrap.innerHTML = `
                 <span style="background:#0b3d2e;color:#fff;padding:8px 12px;border-radius:9999px;font-weight:600;">
-                    Hi, ${name}
+                    Hi, ${escapeHtml(name)}
                 </span>
                 <button id="globalLogoutBtn" style="background:#0f5f44;color:#fff;border:none;padding:8px 12px;border-radius:9999px;font-weight:600;cursor:pointer;">
                     Logout
@@ -91,7 +94,7 @@
             return true;
         }
 
-        const safeName = String(name).replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const safeName = escapeHtml(name);
         authNavSlot.innerHTML = `
             <details class="auth-menu" title="${safeName}">
                 <summary aria-label="Open account menu" class="cursor-pointer">
@@ -118,6 +121,7 @@
     }
 
     async function init() {
+        if (window.MC_CAD_AUTH_READY && !(await window.MC_CAD_AUTH_READY)) return;
         if (!window.supabase) {
             await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2");
         }
@@ -125,16 +129,14 @@
             await loadScript("/supabase-client.js");
         }
         if (!window.metaAuth) {
-            await loadScript("/auth.js");
+            await loadScript("/auth.js?v=20261225");
         }
 
         const { data } = await window._supabase.auth.getSession();
         const session = data?.session || null;
 
         if (!session && !isPublicPage()) {
-            const nextPath = `${window.location.pathname || "/"}${window.location.search || ""}`;
-            const next = encodeURIComponent(nextPath);
-            window.location.href = `/${LOGIN_PAGE}?next=${next}`;
+            window.metaAuth.redirectToLogin();
             return;
         }
 
