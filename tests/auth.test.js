@@ -31,3 +31,28 @@ test('concurrent session checks redirect once and preserve the destination', asy
 test('login preserves password whitespace and global UI awaits gate bootstrap',()=>{assert.ok(!fs.readFileSync('login.html','utf8').includes('getElementById("password").value.trim()'));assert.match(fs.readFileSync('global-auth-ui.js','utf8'),/await window.MC_CAD_AUTH_READY/);});
 test('network errors are distinguished from rejected credentials',()=>{const h=authHarness();for(const error of [{message:'Failed to fetch'},{name:'AuthRetryableFetchError',message:'temporary failure'},{message:'Load failed'}])assert.match(h.window.metaAuth.getAuthErrorMessage(error),/Cannot connect.*have not been verified/);assert.equal(h.window.metaAuth.getAuthErrorMessage({message:'Invalid login credentials'}),'Invalid login credentials');});
 test('login destinations reject self loops and external origins, preserving internal deep links',()=>{const h=authHarness(),destination=h.window.metaAuth.getLoginDestination;for(const input of ['/login.html?next=/login.html','login.html','/signup.html','/reset-password.html','https://example.org/page.html','//example.org/page.html'])assert.equal(destination(input,'admin'),'/metacarbonics-arr/climalink.html');assert.equal(destination('/Biochar/playbook.html?project=1#cad','developer'),'/Biochar/playbook.html?project=1#cad');assert.equal(destination(null,'developer'),'/metacarbonics-arr/index.html#projects');});
+
+test('Biochar login waits for submit even with a saved session and navigates once', async () => {
+    const { window } = authHarness();
+    const redirects = [];
+    window.location.pathname = '/login.html';
+    window.location.search = '?next=%2FBiochar%2F';
+    window.location.replace = url => redirects.push(url);
+    window._supabase.auth.getSession = async () => ({ data: { session: { user: { id: 'u1' } } } });
+    window._supabase.auth.signInWithPassword = async () => ({ error: null });
+    const elements = {};
+    const document = { getElementById(id) {
+        return elements[id] ??= {
+            value: 'test', classList: { add() {}, remove() {} },
+            addEventListener(event, handler) { this[event] = handler; }
+        };
+    }};
+    const html = fs.readFileSync('login.html', 'utf8');
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(m => m[1].includes('authForm'));
+    vm.runInNewContext(script[1], { window, document, URLSearchParams });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(redirects, []);
+    const submit = () => elements.authForm.submit({ preventDefault() {} });
+    await Promise.all([submit(), submit()]);
+    assert.deepEqual(redirects, ['/Biochar/']);
+});

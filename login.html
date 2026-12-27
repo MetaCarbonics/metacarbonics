@@ -109,14 +109,14 @@ forgotPasswordBtn.addEventListener("click", async () => {
 // =====================
 form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (authBtn.disabled) return;
 
     const email = document.getElementById("email").value.trim();
     const password = document.getElementById("password").value;
 
     errorMsg.classList.add("hidden");
     const params = new URLSearchParams(window.location.search);
-    const next = params.get("next");
-    const nextPage = next;
+    const nextPage = params.get("next");
 
     authBtn.disabled = true;
     authBtn.textContent = "Signing in…";
@@ -131,22 +131,9 @@ form.addEventListener("submit", async (e) => {
     }
 });
 
-// Resume only a server-verified account. Explicit recovery stays on the form.
-(async () => {
-    if (!window._supabase || !window.metaAuth) {
-        showAuthError(new Error("Identity service unavailable."));
-        return;
-    }
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("reauth") === "1" || params.has("reason")) return;
-    const { data, error } = await window._supabase.auth.getSession();
-    if (error) throw error;
-    if (!data.session) return;
-    const profile = await window.metaAuth.ensureProfileForCurrentUser();
-    window.location.replace(window.metaAuth.getLoginDestination(params.get("next"), profile.role));
-})().catch(showAuthError);
+if (!window._supabase || !window.metaAuth) {
+    showAuthError(new Error("Identity service unavailable."));
+}
 </script>
-
-<script src="global-auth-ui.js?v=20261225"></script>
 </body>
 </html>
